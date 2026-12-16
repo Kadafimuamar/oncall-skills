@@ -971,6 +971,7 @@ def _check_containers(F, before, after, label):
         b, a = bmap[name], amap[name]
         _check_image(F, b, a, label, name)
         _check_resources(F, b, a, label, name)
+        _check_resize_policy(F, b, a, label, name)
         _check_probes(F, b, a, label, name)
         _check_env(F, b, a, label, name)
         _check_security_context(
@@ -1158,6 +1159,40 @@ def _check_resources(F, b, a, label, name):
                     "Check p95/p99 usage before cutting headroom.",
                 )
 
+
+
+def _check_resize_policy(F, b, a, label, name):
+    # resizePolicy decides whether an in-place resource resize can
+    # happen live. Moving a resource to RestartContainer (from
+    # NotRequired or unset, which defaults to NotRequired) means the
+    # next resize restarts the container instead, dropping the
+    # in-flight work the resize was meant to avoid interrupting.
+    # Moving back to NotRequired, or staying there, stays clean.
+    bmap = {
+        e.get("resourceName"): e.get("restartPolicy")
+        for e in b.get("resizePolicy") or []
+        if isinstance(e, dict)
+    }
+    for e in a.get("resizePolicy") or []:
+        if not isinstance(e, dict):
+            continue
+        resource = e.get("resourceName")
+        if e.get("restartPolicy") != "RestartContainer":
+            continue
+        before_policy = bmap.get(resource)
+        if before_policy not in (None, "NotRequired"):
+            continue
+        F.add(
+            "container-resize-policy-restart",
+            "medium",
+            label,
+            "%s container %r resizePolicy[%s].restartPolicy: %s -> %s"
+            % (label, name, resource, before_policy or "(unset)", "RestartContainer"),
+            "The next in-place resize of %s restarts the container "
+            "instead of resizing it live, dropping in-flight work." % resource,
+            "Keep NotRequired if live resize matters, or confirm the "
+            "app tolerates a restart on resize before shipping.",
+        )
 
 def _check_probes(F, b, a, label, name):
     for probe, sev in (
