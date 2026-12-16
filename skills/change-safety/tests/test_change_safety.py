@@ -4559,3 +4559,64 @@ class TestServicePortProtocolAndExposureRemoved(unittest.TestCase):
         )
         self.assertIn("service-exposure-change", found)
         self.assertNotIn("service-exposure-removed", found)
+
+
+class TestContainerResizePolicyRestart(unittest.TestCase):
+    def _with_policy(self, policy, labels=None):
+        d = deployment()
+        if policy is not None:
+            container(d)["resizePolicy"] = policy
+        if labels:
+            d["spec"]["template"]["metadata"]["labels"].update(labels)
+        return d
+
+    def test_move_to_restart_container_flagged(self):
+        not_required = [{"resourceName": "cpu", "restartPolicy": "NotRequired"}]
+        restart = [{"resourceName": "cpu", "restartPolicy": "RestartContainer"}]
+        _, _, found = rules(
+            [self._with_policy(not_required)], [self._with_policy(restart)]
+        )
+        self.assertIn("container-resize-policy-restart", found)
+        # Adding an entry where the default NotRequired applied fires too.
+        _, _, found = rules([deployment()], [self._with_policy(restart)])
+        self.assertIn("container-resize-policy-restart", found)
+        # Matched by resource name: memory entry added next to cpu.
+        both = not_required + [
+            {"resourceName": "memory", "restartPolicy": "RestartContainer"}
+        ]
+        _, _, found = rules(
+            [self._with_policy(not_required)], [self._with_policy(both)]
+        )
+        self.assertIn("container-resize-policy-restart", found)
+
+    def test_safe_controls_stay_clean(self):
+        not_required = [{"resourceName": "cpu", "restartPolicy": "NotRequired"}]
+        restart = [{"resourceName": "cpu", "restartPolicy": "RestartContainer"}]
+        # Moving back to NotRequired, and staying NotRequired, stay clean.
+        _, _, found = rules(
+            [self._with_policy(restart)], [self._with_policy(not_required)]
+        )
+        self.assertNotIn("container-resize-policy-restart", found)
+        _, _, found = rules(
+            [self._with_policy(not_required)], [self._with_policy(not_required)]
+        )
+        self.assertEqual(found, set())
+        # Unchanged RestartContainer stays clean.
+        _, _, found = rules(
+            [self._with_policy(restart)], [self._with_policy(restart)]
+        )
+        self.assertEqual(found, set())
+        # A label change next to an unchanged policy stays clean.
+        _, _, found = rules(
+            [self._with_policy(not_required)],
+            [self._with_policy(not_required, labels={"team": "web"})],
+        )
+        self.assertNotIn("container-resize-policy-restart", found)
+        # A newly added container is not judged for this rule.
+        after = deployment()
+        sidecar = copy.deepcopy(container(after))
+        sidecar["name"] = "sidecar"
+        sidecar["resizePolicy"] = restart
+        after["spec"]["template"]["spec"]["containers"].append(sidecar)
+        _, _, found = rules([deployment()], [after])
+        self.assertNotIn("container-resize-policy-restart", found)
